@@ -1,0 +1,57 @@
+# One command demo: `docker compose up --build`.
+# Postgres persists across restarts via the named volume (durability, LLD §14).
+# provider-b runs in autoplay so the score advances on its own; run-provider-a
+# POSTs the scripted push timeline once, then exits.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: aggregator
+    ports:
+      - '5433:5432' # host 5433 → container 5432 (avoids clashing with a host Postgres)
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d aggregator']
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  provider-b:
+    build: .
+    command: ['bun', 'run', 'src/bin/start-provider-b.ts']
+    environment:
+      PROVIDER_B_PORT: '4000'
+      PROVIDER_B_AUTOPLAY: 'true'
+      DATABASE_URL: postgres://postgres:postgres@db:5432/aggregator
+    ports:
+      - '4000:4000'
+
+  aggregator:
+    build: .
+    command: ['bun', 'run', 'src/bin/start-aggregator.ts']
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: '3000'
+      DATABASE_URL: postgres://postgres:postgres@db:5432/aggregator
+      PROVIDER_B_URL: http://provider-b:4000
+      POLL_ENABLED: 'true'
+    ports:
+      - '3000:3000'
+
+  # One-shot: replays the Provider A push timeline, then exits (see `restart: no`).
+  provider-a:
+    build: .
+    command: ['bun', 'run', 'src/bin/run-provider-a.ts']
+    depends_on:
+      - aggregator
+    environment:
+      AGGREGATOR_URL: http://aggregator:3000
+    restart: 'no'
+
+volumes:
+  pgdata:
